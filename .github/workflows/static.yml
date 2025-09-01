@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>AI Health Assistant — Voice, Reminders & Emergency</title>
+<style>
+  :root{
+    --bg:#f3f7fb; --card:#ffffff; --muted:#666;
+    --accent:#096; --danger:#d64545; --box:#eef3f8;
+  }
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial; background:var(--bg); margin:0; padding:18px; color:#0a0a0a;}
+  .card{background:var(--card); max-width:720px; margin:0 auto; padding:16px; border-radius:12px; box-shadow:0 6px 18px rgba(10,10,10,0.08);}
+  h1{font-size:20px; margin:0 0 12px; text-align:center;}
+  .grid{display:grid; grid-template-columns:1fr 1fr; gap:10px;}
+  input, button, select, textarea{width:100%; padding:10px; border-radius:8px; border:1px solid #cfdde9; box-sizing:border-box; font-size:15px;}
+  button{background:#0284c7; color:#fff; border:none; cursor:pointer;}
+  button.secondary{background:#475569;}
+  button.danger{background:var(--danger);}
+  small{color:var(--muted);}
+  #result, #adviceBox, #chatbox{margin-top:12px; padding:12px; background:var(--box); border-radius:8px; white-space:pre-wrap;}
+  .row{display:flex; gap:8px;}
+  .full{grid-column:1 / -1;}
+  #chatbox{height:220px; overflow:auto; display:flex; flex-direction:column;}
+  .bubble{max-width:76%; padding:8px 10px; border-radius:10px; margin:6px 0; word-wrap:break-word;}
+  .user{align-self:flex-end; background:#d1f2f0; text-align:right;}
+  .bot{align-self:flex-start; background:#eef7ff;}
+  .controlRow{display:flex; gap:8px; margin-top:8px;}
+  label{font-size:13px; color:var(--muted);}
+  @media(max-width:600px){ .grid{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>AI Health Assistant</h1>
+
+    <div class="grid">
+      <div>
+        <label>Blood Sugar (mg/dL)</label>
+        <input id="sugar" inputmode="numeric" placeholder="e.g. 120">
+      </div>
+
+      <div>
+        <label>Hemoglobin (g/dL)</label>
+        <input id="hemo" inputmode="numeric" placeholder="e.g. 13.2">
+      </div>
+
+      <div>
+        <label>Cholesterol (mg/dL)</label>
+        <input id="chol" inputmode="numeric" placeholder="e.g. 190">
+      </div>
+
+      <div>
+        <label>Blood Pressure (Systolic/Diastolic)</label>
+        <input id="bp" placeholder="e.g. 120/80">
+      </div>
+
+      <div class="full">
+        <label>Emergency contact number (save)</label>
+        <input id="emergencyNumber" placeholder="+911234567890">
+        <small>Saved locally on this device. To send real SMS automatically you must add a backend SMS service (instructions below).</small>
+      </div>
+
+      <div class="full row">
+        <button id="analyzeBtn">Analyze Report</button>
+        <button id="openChatBtn" class="secondary">Ask AI Doctor</button>
+        <button id="voiceBtn" class="">Speak (voice input)</button>
+      </div>
+
+      <div class="full controlRow">
+        <input id="reminderMinutes" placeholder="Reminder minutes (e.g., 60)" inputmode="numeric">
+        <button id="setReminderBtn">Set Reminder</button>
+        <button id="cancelReminderBtn" class="secondary">Cancel Reminder</button>
+      </div>
+
+      <div class="full row">
+        <button id="emergencyBtn" class="danger">Emergency: Contact Now</button>
+      </div>
+    </div>
+
+    <div id="result" style="display:none"></div>
+
+    <div id="adviceBox" style="display:none"></div>
+
+    <div id="chatArea" style="margin-top:10px; display:none;">
+      <div id="chatbox"></div>
+
+      <div class="controlRow" style="margin-top:8px;">
+        <input id="chatInput" placeholder="Type symptom or question (max 20 supported)"/>
+        <button id="sendChatBtn">Send</button>
+      </div>
+      <div class="controlRow" style="margin-top:8px;">
+        <small id="chatHint" style="color:var(--muted)">Examples: fever, cough, chest pain, dizziness, nausea, fatigue, sore throat, rash, insomnia...</small>
+      </div>
+    </div>
+
+    <div style="margin-top:12px;">
+      <small>Note: This tool provides general advice only. For serious or worsening conditions (chest pain, severe shortness of breath, fainting, uncontrolled bleeding), seek emergency medical care immediately.</small>
+    </div>
+  </div>
+
+<script>
+/* === Utility Functions === */
+function speak(text, lang = 'en-US') {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang;
+    u.rate = 1;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(u);
+  } catch(e){ console.warn('TTS failed', e); }
+}
+function setText(id, text, show=true){
+  const el = document.getElementById(id);
+  el.textContent = text;
+  el.style.display = show ? 'block' : 'none';
+}
+
+/* === Save emergency number === */
+const emergencyInput = document.getElementById('emergencyNumber');
+const saved = localStorage.getItem('ai_health_emergency');
+if (saved) emergencyInput.value = saved;
+emergencyInput.addEventListener('change', ()=> {
+  localStorage.setItem('ai_health_emergency', emergencyInput.value.trim());
+});
+
+/* === Analyze health report === */
+document.getElementById('analyzeBtn').addEventListener('click', analyzeReport);
+function analyzeReport(){
+  const sugar = parseFloat(document.getElementById('sugar').value);
+  const hemo = parseFloat(document.getElementById('hemo').value);
+  const chol = parseFloat(document.getElementById('chol').value);
+  const bp = document.getElementById('bp').value.trim();
+
+  let lines = [];
+  lines.push('---- Health Report ----');
+
+  if (!isNaN(sugar)) {
+    if (sugar < 70) lines.push('Low Blood Sugar: ' + sugar + ' mg/dL — Eat sugar or drink juice.');
+    else if (sugar <= 126) lines.push('Normal Blood Sugar: ' + sugar + ' mg/dL.');
+    else lines.push('High Blood Sugar: ' + sugar + ' mg/dL — Consult doctor.');
+  }
+  if (!isNaN(hemo)) {
+    if (hemo < 12) lines.push('Low Hemoglobin: ' + hemo + ' g/dL — Eat iron-rich foods.');
+    else if (hemo <= 16) lines.push('Normal Hemoglobin: ' + hemo + ' g/dL.');
+    else lines.push('High Hemoglobin: ' + hemo + ' g/dL — Consult doctor.');
+  }
+  if (!isNaN(chol)) {
+    if (chol < 200) lines.push('Normal Cholesterol: ' + chol + ' mg/dL.');
+    else if (chol <= 239) lines.push('Borderline Cholesterol: ' + chol + ' mg/dL — Improve diet.');
+    else lines.push('High Cholesterol: ' + chol + ' mg/dL — Consult doctor.');
+  }
+  if (bp) {
+    const m = bp.split('/');
+    if (m.length === 2) {
+      const sys = parseInt(m[0]), dia = parseInt(m[1]);
+      if (!isNaN(sys) && !isNaN(dia)) {
+        if (sys < 90 || dia < 60) lines.push('Low Blood Pressure: ' + bp);
+        else if (sys <= 120 && dia <= 80) lines.push('Normal Blood Pressure: ' + bp);
+        else if (sys <= 139 || dia <= 89) lines.push('Prehypertension: ' + bp);
+        else lines.push('High Blood Pressure: ' + bp);
+      }
+    }
+  }
+
+  lines.push('');
+  lines.push('General tip: Stay hydrated, eat balanced meals, exercise daily.');
+  const out = lines.join('\n');
+  setText('result', out, true);
+  speak(out);
+}
+
+/* === Symptom database === */
+const symptomDB = {
+  'fever': { suggestion: 'Fever — rest, fluids, paracetamol if needed.' },
+  'cough': { suggestion: 'Cough — fluids, honey, consult doctor if severe.' },
+  'cold': { suggestion: 'Cold — rest, warm fluids, antihistamine if runny nose.' },
+  'headache': { suggestion: 'Headache — rest, hydrate, paracetamol if needed.' },
+  'chest pain': { suggestion: 'Chest pain — Emergency! Seek help immediately.' },
+  'dizziness': { suggestion: 'Dizziness — sit down, hydrate, consult doctor.' },
+  'nausea': { suggestion: 'Nausea — clear fluids, bland food.' },
+  'fatigue': { suggestion: 'Fatigue — check sleep, nutrition, hydration.' },
+  'sore throat': { suggestion: 'Sore throat — gargle warm salt water, rest.' },
+  'rash': { suggestion: 'Skin rash — avoid irritants, see doctor if spreading.' },
+  'insomnia': { suggestion: 'Insomnia — practice sleep hygiene.' },
+};
+
+/* === Chat system === */
+document.getElementById('openChatBtn').addEventListener('click', ()=> {
+  document.getElementById('chatArea').style.display = 'block';
+  addChatBotMessage('Hello! Tell me your symptom (e.g. fever, cough, chest pain).');
+});
+document.getElementById('sendChatBtn').addEventListener('click', sendChatFromInput);
+document.getElementById('chatInput').addEventListener('keydown', (e)=> { if(e.key==='Enter') sendChatFromInput(); });
+
+function sendChatFromInput(){
+  const text = document.getElementById('chatInput').value.trim();
+  if(!text) return;
+  addChatUserMessage(text);
+  document.getElementById('chatInput').value = '';
+  handleSymptomQuery(text);
+}
+function addChatUserMessage(text){ const cb = document.getElementById('chatbox'); const d=document.createElement('div'); d.className='bubble user'; d.textContent=text; cb.appendChild(d); cb.scrollTop=cb.scrollHeight; }
+function addChatBotMessage(text){ const cb = document.getElementById('chatbox'); const d=document.createElement('div'); d.className='bubble bot'; d.textContent=text; cb.appendChild(d); cb.scrollTop=cb.scrollHeight; speak(text); }
+
+function handleSymptomQuery(query){
+  const parts = query.toLowerCase().split(/[,;]|\band\b/).map(s=>s.trim()).filter(Boolean);
+  let reply = '';
+  parts.forEach(p=>{
+    if(symptomDB[p]) reply += p.toUpperCase()+': '+symptomDB[p].suggestion+'\n\n';
+    else reply += 'Symptom "'+p+'" not recognized.\n\n';
+  });
+  addChatBotMessage(reply.trim());
+  setText('adviceBox', reply, true);
+}
+
+/* === Voice input === */
+document.getElementById('voiceBtn').addEventListener('click', ()=>{
+  if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+    alert('Voice input not supported.');
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const rec = new SR();
+  rec.lang = 'en-US';
+  rec.start();
+  rec.onresult = (evt) => {
+    const text = evt.results[0][0].transcript;
+    document.getElementById('chatArea').style.display = 'block';
+    addChatUserMessage(text);
+    handleSymptomQuery(text);
+  };
+});
+
+/* === Reminder === */
+let reminderTimer = null;
+document.getElementById('setReminderBtn').addEventListener('click', ()=>{
+  const mins = parseFloat(document.getElementById('reminderMinutes').value);
+  if(isNaN(mins)||mins<=0){ alert('Enter valid minutes'); return; }
+  if(reminderTimer) clearInterval(reminderTimer);
+  reminderTimer=setInterval(()=>{ alert('Reminder: Drink water.'); speak('Reminder: Drink water.'); }, mins*60000);
+  alert('Reminder set every '+mins+' minutes.');
+});
+document.getElementById('cancelReminderBtn').addEventListener('click', ()=>{
+  if(reminderTimer){ clearInterval(reminderTimer); reminderTimer=null; alert('Reminder cancelled.'); }
+});
+
+/* === Emergency === */
+document.getElementById('emergencyBtn').addEventListener('click', ()=>{
+  const number = localStorage.getItem('ai_health_emergency') || document.getElementById('emergencyNumber').value.trim();
+  if(!number){ alert('Save emergency number first.'); return; }
+  if(!navigator.geolocation){ alert('Geolocation not supported.'); return; }
+  navigator.geolocation.getCurrentPosition(pos=>{
+    const lat=pos.coords.latitude, lon=pos.coords.longitude;
+    const msg=`EMERGENCY: Need help! Location: https://maps.google.com/?q=${lat},${lon}`;
+    const smsLink=`sms:${number}?body=${encodeURIComponent(msg)}`;
+    window.open(smsLink,'_blank');
+    speak('Emergency alert prepared. Please send SMS.');
+  }, err=>alert('Location error: '+err.message));
+});
+</script>
+</body>
+</html>
